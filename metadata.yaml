@@ -5,3 +5,8 @@ version: v2.7.0
 author: Waterwzy
 repo: https://github.com/Waterwzy/astrbot_plugin_smart_filter
 astrbot_version: ">=4.26.0"
+views:
+  - name: violations
+    target: plugin_page
+    title: 违规消息管理面板
+    description: 管理当前的违规消息
