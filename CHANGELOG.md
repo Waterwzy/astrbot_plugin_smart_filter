@@ -7,6 +7,7 @@
 ### Unreleased
 
 - 更新 `metadata.yaml` 中关于插件view的描述和注册。
+- 更新 `metadata.yaml` 中贡献者的声明。
 
 
 ### v2.7.0(2026.10.16)

@@ -10,3 +10,12 @@ views:
     target: plugin_page
     title: 违规消息管理面板
     description: 管理当前的违规消息
+contributors:
+  - name: Waterwzy
+    contact:
+      email: 2916963017@qq.com
+      homepage: https://waterwzy.top
+  - name: HeartEase1
+    contact:
+      email: 3535147534@qq.com
+      homepage: https://github.com/HeartEase1
