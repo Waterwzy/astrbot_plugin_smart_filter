@@ -1,5 +1,7 @@
 """Minimal stand-ins for the ``astrbot.api.agents`` message types used by tests."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
@@ -22,7 +24,7 @@ class ImageURLPart:
     image_url: _MediaURL | dict[str, Any]
     type: str = field(default="image_url", init=False)
 
-    ImageURL: ClassVar[type[_MediaURL]] = _MediaURL
+    ImageURL: ClassVar[_MediaURL] = _MediaURL
 
     def __post_init__(self) -> None:
         if isinstance(self.image_url, dict):
@@ -40,7 +42,7 @@ class AudioURLPart:
     audio_url: _MediaURL | dict[str, Any]
     type: str = field(default="audio_url", init=False)
 
-    AudioURL: ClassVar[type[_MediaURL]] = _MediaURL
+    AudioURL: ClassVar[_MediaURL] = _MediaURL
 
     def __post_init__(self) -> None:
         if isinstance(self.audio_url, dict):

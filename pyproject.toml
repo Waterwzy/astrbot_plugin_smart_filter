@@ -7,7 +7,7 @@ name = "astrbot-plugin-smart-filter"
 version = "2.7.1"
 description = "用户输入审核（smart filter）AstrBot 插件"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 dependencies = [
     "pendulum>=3.2.0",
 ]
