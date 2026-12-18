@@ -3,9 +3,10 @@ import time
 
 import pendulum
 
+from astrbot.api.agents import AudioURLPart, ImageURLPart, TextPart
 from astrbot.api.event import AstrMessageEvent
 from astrbot.api.provider import ProviderRequest
-from astrbot.api.star import LLMResponse
+from astrbot.api.star import Context, LLMResponse
 from astrbot_plugin_smart_filter_under_test.core.manager.command_manager import (
     command_manager,
 )
@@ -433,9 +434,140 @@ async def test_check_request_sends_context_to_filter(make_plugin, config):
     await plugin.check_request(event, ProviderRequest(contexts=contexts))
     call = plugin.context.llm_calls[0]
     assert call["provider"] == config["filter_config"]["filter_provider"]
-    user_msg = call["contexts"][1]["content"]
+    system_msg, user_msg = call["contexts"]
+    assert system_msg.role == "system"
+    assert user_msg.role == "user"
+    user_msg = "".join(
+        part.text for part in user_msg.content if isinstance(part, TextPart)
+    )
     assert "之前的内容" in user_msg
     assert "本轮输入" in user_msg
+
+
+async def test_check_request_sends_current_image_to_filter(make_plugin, config):
+    provider_config = {"filter-provider": ["text", "image"]}
+    plugin = await make_plugin(config, context=Context(providers=provider_config))
+    event = AstrMessageEvent(sender_id="u1", message="", platform="test_platform")
+    current_image = "/tmp/current-image.png"
+    plugin.context.llm_script.append(LLMResponse(completion_text="allow"))
+
+    await plugin.check_request(event, ProviderRequest(image_urls=[current_image]))
+
+    assert len(plugin.context.llm_calls) == 1
+    filter_message = plugin.context.llm_calls[0]["contexts"][1]
+    images = [part for part in filter_message.content if isinstance(part, ImageURLPart)]
+    assert [part.image_url.url for part in images] == [current_image]
+    assert event.stopped is False
+
+
+async def test_check_request_sends_history_and_current_images_to_filter(
+    make_plugin, config
+):
+    provider_config = {"filter-provider": ["text", "image"]}
+    plugin = await make_plugin(config, context=Context(providers=provider_config))
+    event = AstrMessageEvent(
+        sender_id="u1", message="本轮文字", platform="test_platform"
+    )
+    history = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "之前的内容"},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,T0xE", "id": None},
+                },
+            ],
+        }
+    ]
+    current_image = "/tmp/current-image.png"
+    plugin.context.llm_script.append(LLMResponse(completion_text="allow"))
+
+    await plugin.check_request(
+        event, ProviderRequest(contexts=history, image_urls=[current_image])
+    )
+
+    filter_message = plugin.context.llm_calls[0]["contexts"][1]
+    images = [part for part in filter_message.content if isinstance(part, ImageURLPart)]
+    assert [part.image_url.url for part in images] == [
+        "data:image/png;base64,T0xE",
+        current_image,
+    ]
+    assert event.stopped is False
+
+
+async def test_check_request_current_audio_uses_placeholder_for_text_provider(
+    make_plugin, config
+):
+    provider_config = {"filter-provider": ["text"]}
+    plugin = await make_plugin(config, context=Context(providers=provider_config))
+    event = AstrMessageEvent(sender_id="u1", message="", platform="test_platform")
+    plugin.context.llm_script.append(LLMResponse(completion_text="allow"))
+
+    await plugin.check_request(
+        event, ProviderRequest(audio_urls=["/tmp/current-audio.wav"])
+    )
+
+    filter_message = plugin.context.llm_calls[0]["contexts"][1]
+    assert not any(isinstance(part, AudioURLPart) for part in filter_message.content)
+    assert "[语音]" in "".join(
+        part.text for part in filter_message.content if isinstance(part, TextPart)
+    )
+
+
+async def test_check_request_sends_current_image_to_second_llm(make_plugin, config):
+    config["speak_config"]["enable_speak"] = True
+    provider_config = {
+        "filter-provider": ["text", "image"],
+        "speak-provider": ["text", "image"],
+    }
+    plugin = await make_plugin(config, context=Context(providers=provider_config))
+    event = AstrMessageEvent(sender_id="u1", message="", platform="test_platform")
+    current_image = "/tmp/current-image.png"
+    plugin.context.llm_script.extend(
+        [
+            LLMResponse(completion_text="block"),
+            LLMResponse(completion_text="请文明发言"),
+        ]
+    )
+
+    await plugin.check_request(event, ProviderRequest(image_urls=[current_image]))
+
+    assert [call["provider"] for call in plugin.context.llm_calls] == [
+        config["filter_config"]["filter_provider"],
+        config["speak_config"]["speak_provider"],
+    ]
+    second_message = plugin.context.llm_calls[1]["contexts"][1]
+    assert second_message.role == "user"
+    assert [part.type for part in second_message.content] == ["image_url"]
+    assert second_message.content[0].image_url.url == current_image
+    assert event.stopped is True
+    assert str(event.sent[-1]) == "【请文明发言】"
+
+
+async def test_second_llm_respects_its_own_modalities(make_plugin, config):
+    config["speak_config"]["enable_speak"] = True
+    provider_config = {
+        "filter-provider": ["text", "image"],
+        "speak-provider": ["text"],
+    }
+    plugin = await make_plugin(config, context=Context(providers=provider_config))
+    event = AstrMessageEvent(sender_id="u1", message="", platform="test_platform")
+    plugin.context.llm_script.extend(
+        [LLMResponse(completion_text="block"), LLMResponse(completion_text="拒绝")]
+    )
+
+    await plugin.check_request(
+        event, ProviderRequest(image_urls=["/tmp/current-image.png"])
+    )
+
+    first_message = plugin.context.llm_calls[0]["contexts"][1]
+    second_message = plugin.context.llm_calls[1]["contexts"][1]
+    assert any(isinstance(part, ImageURLPart) for part in first_message.content)
+    assert not any(isinstance(part, ImageURLPart) for part in second_message.content)
+    assert [part.type for part in second_message.content] == ["text"]
+    assert second_message.content[0].text == "[图片]"
+    assert str(event.sent[-1]) == "【拒绝】"
 
 
 async def test_check_request_speak_mode(make_plugin, config):

@@ -14,6 +14,13 @@ from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.provider import ProviderRequest
 from astrbot.api.star import Context, Star, StarTools
 from astrbot.api.web import request
+from astrbot.api.agents import (
+    UserMessageSegment,
+    TextPart,
+    ImageURLPart,
+    AudioURLPart,
+    SystemMessageSegment,
+)
 
 from .core import helper
 from .core.context_parser import ContextParser
@@ -595,7 +602,12 @@ class SmartFilter(Star):
             logger.info(f"用户{sender_id}在白名单内，跳过插件处理逻辑")
             return
 
-        if not self.config["filter_config"]["skip_empty_mode"] and not msg_str.strip():
+        has_current_media = bool(req.image_urls or req.audio_urls)
+        if (
+            not self.config["filter_config"]["skip_empty_mode"]
+            and not msg_str.strip()
+            and not has_current_media
+        ):
             logger.debug(f"用户{sender_id}的消息为空，跳过审核阶段")
             return
 
@@ -608,26 +620,46 @@ class SmartFilter(Star):
                 self.config["filter_config"]["filter_prompt"]
             )
         ).system_prompt
-        # logger.debug(f"原始请求体：{req.contexts}")
-        context_str = ContextParser(
+        logger.debug(f"原始请求体：{req.contexts}")
+        parser = ContextParser(
             copy.deepcopy(req.contexts),
             self.skip_config,
             self.context.get_config(event.unified_msg_origin),
             event,
-        ).parse_context(self.config["filter_config"]["filter_roles"])
-        logger.debug(f"解析结果：\n{context_str}")
-        if self.config["filter_config"]["filter_roles"] != 0:
-            filter_content = (
-                f"用户之前的输入内容：\n{context_str}\n最近一轮用户输入:{msg_str}"
+            self.context,
+            self.config,
+        )
+        filter_roles = self.config["filter_config"]["filter_roles"]
+        context_seg = parser.parse_context(filter_roles) if filter_roles != 0 else []
+        logger.debug(f"解析结果：\n{context_seg}")
+        current_seg = parser.parse_current(msg_str, req.image_urls, req.audio_urls)
+        logger.debug(f"本轮输入解析结果：\n{current_seg}")
+        context_str = "".join(
+            part.text
+            if isinstance(part, TextPart)
+            else "[图片]"
+            if isinstance(part, ImageURLPart)
+            else "[语音]"
+            if isinstance(part, AudioURLPart)
+            else ""
+            for part in context_seg
+        ).strip()
+        if filter_roles != 0:
+            filter_content = UserMessageSegment(
+                content=[
+                    TextPart(text="用户之前的输入内容：\n"),
+                    *context_seg,
+                    TextPart(text="\n最近一轮用户输入：\n"),
+                    *current_seg,
+                ]
             )
         else:
-            filter_content = f"最近一轮用户输入:{msg_str}"
+            filter_content = UserMessageSegment(
+                content=[TextPart(text="最近一轮用户输入：\n"), *current_seg]
+            )
         msg = [
-            {"role": "system", "content": system_prompt},
-            {
-                "role": "user",
-                "content": filter_content,
-            },
+            SystemMessageSegment(content=[TextPart(text=system_prompt)]),
+            filter_content,
         ]
         # logger.warning(f"获取personl类：{system_prompt}")
         try:
@@ -704,9 +736,17 @@ class SmartFilter(Star):
                     self.config["speak_config"]["speak_prompt"]
                 )
             ).system_prompt
+            speak_seg = parser.parse_current(
+                msg_str,
+                req.image_urls,
+                req.audio_urls,
+                provider_id=self.config["speak_config"]["speak_provider"],
+            )
+            if not speak_seg:
+                speak_seg = [TextPart(text=msg_str)]
             msg = [
-                {"role": "system", "content": speak_prompt_str},
-                {"role": "user", "content": msg_str},
+                SystemMessageSegment(content=[TextPart(text=speak_prompt_str)]),
+                UserMessageSegment(content=speak_seg),
             ]
             try:
                 speak_res = await self.context.llm_generate(

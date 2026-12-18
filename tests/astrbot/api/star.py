@@ -1,5 +1,6 @@
 """Stand-in for ``astrbot.api.star``."""
 
+import types
 from pathlib import Path
 
 
@@ -41,12 +42,18 @@ class Context:
         },
     }
 
-    def __init__(self, session_config=None, persona_prompts=None):
+    def __init__(self, session_config=None, persona_prompts=None, providers=None):
         self.web_apis = []
         self.sent_messages = []
         self.llm_calls = []
         self.llm_script = []
         self.fail_send = False
+        self.providers = {
+            provider_id: types.SimpleNamespace(
+                provider_config={"modalities": modalities}
+            )
+            for provider_id, modalities in (providers or {}).items()
+        }
         self.session_config = (
             session_config
             if session_config is not None
@@ -59,6 +66,9 @@ class Context:
 
     def get_config(self, unified_msg_origin):
         return self.session_config
+
+    def get_provider_by_id(self, provider_id):
+        return self.providers.get(provider_id)
 
     async def send_message(self, umo, chain):
         if self.fail_send:

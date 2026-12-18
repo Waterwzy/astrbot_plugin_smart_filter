@@ -1,7 +1,13 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from astrbot.api import logger
+from astrbot.api.star import Context
 from astrbot.api.all import AstrBotConfig, AstrMessageEvent
+from astrbot.api.agents import (
+    TextPart,
+    ImageURLPart,
+    AudioURLPart,
+)
 
 from . import helper
 
@@ -20,18 +26,57 @@ class ContextParser:
     """当前会话的astrbot config"""
     event: AstrMessageEvent
     """当前对话的event对象"""
+    plugin_context: Context
+    """当前插件的context"""
+    plugin_config: AstrBotConfig
+    """当前插件的config"""
+    spe_msg: list = field(default_factory=list)
+    """当前会话可以被模型正常处理的特殊消息类型"""
+    provider_ability: list = field(default_factory=list)
 
-    def _normalize_str(self, content) -> str:
+    def _get_provider_ability(self, provider_id: str) -> list:
+        provider = self.plugin_context.get_provider_by_id(provider_id)
+        modalities = (
+            provider.provider_config.get("modalities") if provider is not None else None
+        )
+        # AstrBot treats missing/empty modalities as supporting all modalities.
+        return list(modalities) if modalities else []
+
+    def __post_init__(self):
+        self.provider_ability = self._get_provider_ability(
+            self.plugin_config["filter_config"]["filter_provider"]
+        )
+
+    @staticmethod
+    def _provider_supports(provider_ability: list, modality: str) -> bool:
+        return not provider_ability or modality in provider_ability
+
+    def _normalize_str(
+        self,
+        content,
+        *,
+        collect_media: bool = False,
+        provider_ability: list | None = None,
+    ) -> str:
         if isinstance(content, str):
             return self._remove_astrbot_system_reminder(content)
+        ability = (
+            self.provider_ability if provider_ability is None else provider_ability
+        )
         r_str = ""
         for obj in content:
             if obj["type"] == "image_url":
-                r_str += "[图片]"
-            elif obj["type"] == "input_audio":
-                r_str += "[语音]"
-            elif obj["type"] == "file":
-                r_str += "[文件]"
+                if self._provider_supports(ability, "image"):
+                    if collect_media:
+                        self.spe_msg.append(obj)
+                else:
+                    r_str += "[图片]"
+            elif obj["type"] == "audio_url":
+                if self._provider_supports(ability, "audio"):
+                    if collect_media:
+                        self.spe_msg.append(obj)
+                else:
+                    r_str += "[语音]"
             elif obj.get("text"):
                 r_str += obj["text"]
                 r_str = self._remove_astrbot_system_reminder(r_str)
@@ -80,17 +125,66 @@ class ContextParser:
         else:
             return ori_str
 
-    def parse_context(self, role_lenth: int) -> str:
-        """将最近的几轮对话整理成可读的字符串形式
+    def parse_context(self, role_lenth: int) -> list:
+        """将最近的几轮对话整理成一条user消息
         Args:
             role_lenth(int):需要保留的轮数
         Returns:
-            parsed_str(str):格式化后的字符串
+            message(list):格式化后的消息
         """
+        logger.debug(f"context原始内容：\n{self.context}")
         self._clear_other_calls()
         self.context = self.context[max(0, len(self.context) - role_lenth) :]
+        self.spe_msg = []
         parsed_str = ""
         for i, context_obj in enumerate(self.context):
-            text = self._normalize_str(context_obj["content"])
+            text = self._normalize_str(context_obj["content"], collect_media=True)
             parsed_str += f"\n[Round{i + 1}]{text}"
-        return parsed_str.strip()
+        content = [TextPart(text=parsed_str.strip())]
+        for obj in self.spe_msg:
+            if obj["type"] == "image_url":
+                content.append(ImageURLPart.model_validate(obj))
+            elif obj["type"] == "audio_url":
+                content.append(AudioURLPart.model_validate(obj))
+        return content
+
+    def parse_current(
+        self,
+        text: str,
+        image_urls: list[str] | None = None,
+        audio_urls: list[str] | None = None,
+        provider_id: str | None = None,
+    ) -> list:
+        """Build content parts for the user message currently being reviewed.
+
+        The history in ``contexts`` does not contain the current user turn.
+        Only pass media from the current request here, and attach it when the
+        target provider supports that modality; otherwise preserve a text
+        placeholder so the model still knows media was supplied.
+        """
+        content_blocks = []
+        if text:
+            content_blocks.append({"type": "text", "text": text})
+        for url in image_urls or []:
+            if isinstance(url, str) and url:
+                content_blocks.append({"type": "image_url", "image_url": {"url": url}})
+        for url in audio_urls or []:
+            if isinstance(url, str) and url:
+                content_blocks.append({"type": "audio_url", "audio_url": {"url": url}})
+
+        ability = (
+            self.provider_ability
+            if provider_id is None
+            else self._get_provider_ability(provider_id)
+        )
+        self.spe_msg = []
+        normalized_text = self._normalize_str(
+            content_blocks, collect_media=True, provider_ability=ability
+        )
+        content = [TextPart(text=normalized_text)] if normalized_text else []
+        for obj in self.spe_msg:
+            if obj["type"] == "image_url":
+                content.append(ImageURLPart.model_validate(obj))
+            elif obj["type"] == "audio_url":
+                content.append(AudioURLPart.model_validate(obj))
+        return content
